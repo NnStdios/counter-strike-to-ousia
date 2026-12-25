@@ -21,10 +21,13 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | The sky's pictures | One image all round, as a Radiance `.hdr`, as bright as the game shows them. The entity `worldspawn` names it in `skyname` |
 | Sky and other hidden surfaces | Solid and not drawn, in meshes ending in `_hidden` |
 | Water | Drawn and not solid, in meshes ending in `_water` |
-| Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and walking into a door or using it opens it, away from the player, at its own speed and as long. Not yet: what only a trigger breaks, and doors that turn about a level axis; both are solid and stay put |
+| Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and walking into a door or using it opens it, away from the player, at its own speed and as long. One with a name waits for what is linked to it, as in the game. Not yet: what only the bomb breaks, and doors that turn about a level axis; both are solid and stay put |
+| Buttons | Movers too, pressed with a use or a touch as in the game |
+| Links between them | The keys `target`, `targetname`, `killtarget`, and `delay`, as they are, for the game to follow. Not yet: `master` |
+| Areas: every `trigger_`, buy zones, bomb sites, and rescue zones | An empty in the middle of the floor of the box round it, with its `class`, keys, and `size` in metres |
 | Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
 
-Not yet: buttons and triggers, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites.
+Not yet: ladders, see-through brush entities, invisible walls (`clip`), and decals.
 
 ## Changing a map
 

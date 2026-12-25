@@ -68,7 +68,7 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
             .origin = entity.numbers("origin", 3) orelse @splat(0),
             .look = look,
             // Movers are always drawn.
-            .mover = if (look.drawn and look.solid) try movers.of(arena, entity, model) else null,
+            .mover = if (look.drawn and look.solid) try movers.of(arena, entity, model, entities) else null,
         });
     }
     // Every face needs its place in the lightmap before any vertex is made.
@@ -82,7 +82,10 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
             try converter.addWorldEntity(entity);
             continue;
         }
-        if (entity.model() != null) continue;
+        if (entity.model()) |index| {
+            if (isArea(entity)) try converter.addArea(entity, try Bsp.at(bsp.models, index));
+            continue;
+        }
         if (!lights.isLight(entity)) {
             try converter.addEntity(entity);
             continue;
@@ -112,15 +115,20 @@ const Look = struct {
     /// How the game has a brush entity, or null for one that is neither.
     fn of(entity: Entity) ?Look {
         const class = entity.class();
-        const unseen = [_][]const u8{ "func_bomb_target", "func_buyzone", "func_escapezone", "func_hostage_rescue", "func_ladder", "func_vip_safetyzone" };
         const unfelt = [_][]const u8{ "func_illusionary", "func_water" };
-        if (std.mem.startsWith(u8, class, "trigger_") or isOneOf(class, &unseen)) return null;
+        if (isArea(entity) or std.mem.eql(u8, class, "func_ladder")) return null;
         // Mode 0 is drawn as it is, whatever the amount.
         const faded_away = (entity.number("rendermode") orelse 0) != 0 and (entity.number("renderamt") orelse 0) == 0;
         const look: Look = .{ .drawn = !faded_away, .solid = !isOneOf(class, &unfelt) };
         return if (look.drawn or look.solid) look else null;
     }
 };
+
+/// Whether a brush entity is only a place that notices who is in it.
+fn isArea(entity: Entity) bool {
+    const zones = [_][]const u8{ "func_bomb_target", "func_buyzone", "func_escapezone", "func_hostage_rescue", "func_vip_safetyzone" };
+    return std.mem.startsWith(u8, entity.class(), "trigger_") or isOneOf(entity.class(), &zones);
+}
 
 /// The world, or a brush entity.
 const Part = struct {
@@ -374,11 +382,35 @@ const Converter = struct {
         if (class.len == 0) return;
         var origin = entity.numbers("origin", 3) orelse [3]f32{ 0, 0, 0 };
         if (isOneOf(class, &player_spawns)) origin[2] -= player_middle;
+        try converter.addEmpty(entity, origin, try converter.keysOf(entity));
+    }
+
+    /// Adds `entity`, a place shaped as `model`, as the box round it: an empty
+    /// in the middle of its floor, with its `size` in metres in Blender's axes, which are GoldSrc's.
+    fn addArea(converter: *Converter, entity: Entity, model: Bsp.Model) Error!void {
+        var origin = entity.numbers("origin", 3) orelse [3]f32{ 0, 0, 0 };
+        var size: std.json.Array = .init(converter.arena);
+        for (&origin, model.low, model.high, 0..) |*at, low, high, axis| {
+            at.* += if (axis == 2) low else (low + high) / 2;
+            try size.append(.{ .float = (high - low) * space.metres_per_unit });
+        }
+        var extras = try converter.keysOf(entity);
+        _ = extras.orderedRemove("model");
+        try extras.put(converter.arena, "size", .{ .array = size });
+        try converter.addEmpty(entity, origin, extras);
+    }
+
+    fn keysOf(converter: *Converter, entity: Entity) Error!std.json.ObjectMap {
         var extras: std.json.ObjectMap = .empty;
-        try extras.put(converter.arena, "class", .{ .string = class });
+        try extras.put(converter.arena, "class", .{ .string = entity.class() });
         for (entity.pairs) |pair| {
             if (!std.mem.eql(u8, pair.key, "classname")) try extras.put(converter.arena, pair.key, .{ .string = pair.value });
         }
+        return extras;
+    }
+
+    fn addEmpty(converter: *Converter, entity: Entity, origin: [3]f32, extras: std.json.ObjectMap) Error!void {
+        const class = entity.class();
         try converter.glb.addNode(.{
             .name = class,
             .translation = space.point(origin),
@@ -494,6 +526,12 @@ test "a map becomes nodes Ousia knows, with its spawns at their feet" {
     try testing.expect(see_through.object.get("extras").?.object.get("no_collision").?.bool);
     try testing.expectApproxEqAbs(1, number(see_through.object.get("translation").?.array.items[1]), 1e-6);
     try testing.expectEqual(null, findNode(root, "func_buyzone_1"));
+    const zone = findNode(root, "func_buyzone").?.object;
+    const size = zone.get("extras").?.object.get("size").?.array.items;
+    const floor = zone.get("translation").?.array.items;
+    // Model 1 is a floor of 32 by 32 units, from the origin along X and Y.
+    for ([_]f32{ 0.8, 0.8, 0 }, size) |expected, side| try testing.expectApproxEqAbs(expected, number(side), 1e-6);
+    for ([_]f32{ 0.4, 0, -0.4 }, floor) |expected, at| try testing.expectApproxEqAbs(expected, number(at), 1e-6);
     try testing.expect(findNode(root, "light").?.object.get("extensions") != null);
 
     const world = findNode(root, "worldspawn").?.object.get("extras").?.object;
