@@ -10,6 +10,7 @@ const brightness = @import("brightness.zig");
 const entities_format = @import("entities.zig");
 const lights = @import("lights.zig");
 const miptex = @import("miptex.zig");
+const movers = @import("movers.zig");
 const png = @import("png.zig");
 const polygon = @import("polygon.zig");
 const space = @import("space.zig");
@@ -59,11 +60,14 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
     for (entities) |entity| {
         const index = entity.model() orelse continue;
         const look = Look.of(entity) orelse continue;
+        const model = try Bsp.at(bsp.models, index);
         try parts.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "{s}_{d}", .{ entity.class(), index }),
-            .model = try Bsp.at(bsp.models, index),
+            .model = model,
             .origin = entity.numbers("origin", 3) orelse @splat(0),
             .look = look,
+            // Movers are always drawn.
+            .mover = if (look.drawn and look.solid) try movers.of(arena, entity, model) else null,
         });
     }
     // Every face needs its place in the lightmap before any vertex is made.
@@ -120,6 +124,7 @@ const Part = struct {
     /// Where its geometry's origin is, in units.
     origin: [3]f32 = @splat(0),
     look: Look,
+    mover: ?movers.Mover = null,
     /// Each face's block in the lightmap.
     blocks: []const usize = &.{},
 };
@@ -227,7 +232,8 @@ const Converter = struct {
         return .{ .width = extent.width, .height = extent.height, .texels = texels };
     }
 
-    /// Adds `part` as up to three nodes: what is solid, water, and what is solid but not drawn.
+    /// Adds `part` as one node if it is a mover, and else as up to three: what
+    /// is solid, water, and what is solid but not drawn.
     fn addPart(converter: *Converter, part: Part) Error!void {
         const Group = std.AutoArrayHashMapUnmanaged(usize, Glb.Triangles);
         var shown: Group = .empty;
@@ -249,6 +255,11 @@ const Converter = struct {
             const entry = try group.getOrPutValue(converter.arena, material, .{ .material = material });
             try converter.addFace(entry.value_ptr, face, corners, placement, texture.*, extent, block);
         }
+        if (part.mover) |mover| if (shown.count() > 0) {
+            // What it does not draw would stay behind.
+            for (water.values()) |triangles| try shown.put(converter.arena, triangles.material, triangles);
+            return converter.addMesh(part, "", mover.start, shown.values(), mover.properties);
+        };
         try converter.addGroup(part, "", shown.values(), if (part.look.solid) null else "no_collision");
         try converter.addGroup(part, "_water", water.values(), "no_collision");
         if (part.look.solid) try converter.addGroup(part, "_hidden", hidden.values(), "no_render");
@@ -256,14 +267,20 @@ const Converter = struct {
 
     fn addGroup(converter: *Converter, part: Part, suffix: []const u8, triangles: []const Glb.Triangles, property: ?[]const u8) Error!void {
         if (triangles.len == 0) return;
-        const name = try std.fmt.allocPrint(converter.arena, "{s}{s}", .{ part.name, suffix });
         var extras: std.json.ObjectMap = .empty;
         if (property) |key| try extras.put(converter.arena, key, .{ .bool = true });
+        try converter.addMesh(part, suffix, @splat(0), triangles, if (property != null) extras else null);
+    }
+
+    /// Adds a mesh of `part`, `moved` units from its place.
+    fn addMesh(converter: *Converter, part: Part, suffix: []const u8, moved: [3]f32, triangles: []const Glb.Triangles, extras: ?std.json.ObjectMap) Error!void {
+        const name = try std.fmt.allocPrint(converter.arena, "{s}{s}", .{ part.name, suffix });
+        const at = [3]f32{ part.origin[0] + moved[0], part.origin[1] + moved[1], part.origin[2] + moved[2] };
         try converter.glb.addNode(.{
             .name = name,
-            .translation = space.point(part.origin),
+            .translation = space.point(at),
             .mesh = try converter.glb.addMesh(name, triangles),
-            .extras = if (property != null) .{ .object = extras } else null,
+            .extras = if (extras) |object| .{ .object = object } else null,
         });
     }
 
@@ -473,6 +490,24 @@ test "a map becomes nodes Ousia knows, with its spawns at their feet" {
     const scene = root.object.get("scenes").?.array.items[0].object.get("extras").?.object;
     try testing.expectEqualStrings("external", scene.get("lighting").?.string);
     try testing.expectEqualStrings("test_lightmap.png", scene.get("lightmap_image").?.string);
+}
+
+test "a breakable is a mover, and one that cannot break is a wall" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    const root = try convertTest(arena.allocator(), .{ .entities =
+        \\{ "classname" "worldspawn" }
+        \\{ "classname" "func_breakable" "model" "*1" "health" "15" }
+    }, &messages.writer);
+    const extras = findNode(root, "func_breakable_1").?.object.get("extras").?.object;
+    try testing.expectEqualStrings("breakable", extras.get("class").?.string);
+    try testing.expectEqual(15, number(extras.get("health").?));
+    const wall = try convertTest(arena.allocator(), .{ .entities =
+        \\{ "classname" "worldspawn" }
+        \\{ "classname" "func_breakable" "model" "*1" "spawnflags" "1" }
+    }, &messages.writer);
+    try testing.expectEqual(null, findNode(wall, "func_breakable_1").?.object.get("extras"));
 }
 
 test "the sky is solid and not drawn, and a missing texture is told" {

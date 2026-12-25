@@ -20,9 +20,10 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | Lamps and the sun | Lights, unused until you light the map again (below). Their strength is close, not equal |
 | Sky and other hidden surfaces | Solid and not drawn, in meshes ending in `_hidden` |
 | Water | Drawn and not solid, in meshes ending in `_water` |
+| Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and using a door opens it, at its own speed and as long. Not yet: what only a trigger breaks, and doors that turn about a level axis; both are solid and stay put |
 | Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
 
-Not yet: the pictures of the sky, moving doors, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites. Doors stand still and are solid.
+Not yet: the pictures of the sky, buttons and triggers, doors that open when touched, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites.
 
 ## Changing a map
 
@@ -30,7 +31,7 @@ Open the `.glb` in Blender, change it, and export it as Ousia's `doc/MAPS.md` sa
 
 ## Code
 
-`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`). `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
+`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`). `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
 
 # ☦
 

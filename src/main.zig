@@ -124,6 +124,7 @@ test {
     _ = @import("brightness.zig");
     _ = @import("lights.zig");
     _ = @import("miptex.zig");
+    _ = @import("movers.zig");
     _ = @import("png.zig");
     _ = @import("polygon.zig");
     _ = @import("space.zig");
