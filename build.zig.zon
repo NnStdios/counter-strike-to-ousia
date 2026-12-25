@@ -1,0 +1,8 @@
+.{
+    .name = .counter_strike_to_ousia,
+    .version = "0.0.1",
+    .fingerprint = 0x3f7caeeb5ab03fb0,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "README.md" },
+    .dependencies = .{},
+}

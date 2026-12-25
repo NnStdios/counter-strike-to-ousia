@@ -1,0 +1,33 @@
+# counter-strike-to-ousia
+
+Converts Counter-Strike 1.6 and Half-Life maps (`.bsp` version 30) to maps for the [Ousia](https://github.com/nnstdios/ousia) engine, as a `.glb` that Blender opens too. It needs neither engine nor game to build, only Zig 0.17.
+
+```sh
+zig build run -- <Half-Life>/cstrike/maps/de_dust2.bsp converted
+```
+
+writes `converted/de_dust2.glb` and `converted/de_dust2_lightmap.png`. Run it on the map in the game's own folder, as the textures are found from there. A map converted before is kept, as you may have changed it: add `--overwrite` to lose those changes.
+
+Your own copy of the game is the source. The maps, textures, and sounds are Valve's, or their makers': do not share or commit what this writes without their leave.
+
+## What comes over
+
+| In the map | In the `.glb` |
+|---|---|
+| Its shape | One mesh for the world and one for each brush entity, at 1 unit = 2.5 cm: a player is 0.8 by 1.8 m and jumps and gaps are what they were |
+| Textures | From the map or its `.wad` files, as bright as the game shows them at its default settings. Names starting with `{` have holes, and `-0` to `-9` take turns at random |
+| Light | The map's own, as one lightmap image. Styles that flicker or switch are at their normal brightness |
+| Lamps and the sun | Lights, unused until you light the map again (below). Their strength is close, not equal |
+| Sky and other hidden surfaces | Solid and not drawn, in meshes ending in `_hidden` |
+| Water | Drawn and not solid, in meshes ending in `_water` |
+| Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
+
+Not yet: the pictures of the sky, moving doors, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites. Doors stand still and are solid.
+
+## Changing a map
+
+Open the `.glb` in Blender, change it, and export it as Ousia's `doc/MAPS.md` says. The light is a picture of how the map was: move a wall or a lamp and its old shadows stay. To light the map again, set the scene's custom property `lighting` from `external` to `bake`; Ousia then uses the lamps and the sun.
+
+## Code
+
+`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`). `zig build test` runs the tests, on small maps made by `src/test_map.zig`.

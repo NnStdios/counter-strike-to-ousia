@@ -1,0 +1,11 @@
+.zig-cache/
+zig-out/
+zig-pkg/
+
+# Maps and textures belong to their makers: never commit them.
+*.bsp
+*.wad
+*.glb
+*.png
+
+/converted/

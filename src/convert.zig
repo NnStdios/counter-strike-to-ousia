@@ -1,0 +1,496 @@
+//! Turns a GoldSrc map into a glTF map as Ousia reads them (Ousia's
+//! `doc/MAPS.md`), with the light it came with as an image beside it.
+
+const std = @import("std");
+const Bsp = @import("Bsp.zig");
+const Glb = @import("Glb.zig");
+const Lightmap = @import("Lightmap.zig");
+const Wad = @import("Wad.zig");
+const brightness = @import("brightness.zig");
+const entities_format = @import("entities.zig");
+const lights = @import("lights.zig");
+const miptex = @import("miptex.zig");
+const png = @import("png.zig");
+const polygon = @import("polygon.zig");
+const space = @import("space.zig");
+const Entity = entities_format.Entity;
+
+pub const Error = error{ OutOfMemory, WriteFailed } || Bsp.Error || entities_format.Error || miptex.Error;
+
+/// Added to a map's name for the image of its light.
+pub const lightmap_suffix = "_lightmap.png";
+
+pub const Result = struct {
+    /// The map, a `.glb` file.
+    glb: []const u8,
+    /// The image it names as its light, a PNG file.
+    lightmap: []const u8,
+};
+
+/// A lightmap texel covers this many texels of the face's texture.
+const texels_per_light = 16;
+/// The most lightmap texels along a face; the game's own limit is about 18.
+const face_light_max = 256;
+
+/// How far the middle of a player is above the feet, in units. GoldSrc
+/// places players by their middles, Ousia's games by their feet.
+const player_middle = 36;
+const player_spawns = [_][]const u8{ "info_player_start", "info_player_deathmatch", "info_vip_start" };
+
+/// Light from beyond the map on what moves in it.
+const sky_color = [3]f32{ 0.3, 0.36, 0.45 };
+
+/// Textures of faces that are solid but not drawn.
+const hidden_textures = [_][]const u8{ "sky", "null", "clip" };
+/// Textures of faces that are only there for the map's compiler or the game's code.
+const dropped_textures = [_][]const u8{ "aaatrigger", "origin", "hint", "skip", "bevel", "solidhint" };
+
+/// Converts the map in `bytes`, named `name`. Textures it does not hold come
+/// from `wads`. Everything is allocated in `arena`; what could not be
+/// converted is told in `diagnostics`.
+pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wads: []const Wad, diagnostics: *std.Io.Writer) Error!Result {
+    const bsp: Bsp = try .parse(bytes);
+    const entities = try entities_format.parse(arena, bsp.entities);
+    var converter: Converter = .{ .arena = arena, .bsp = bsp, .wads = wads, .diagnostics = diagnostics, .glb = .{ .arena = arena } };
+    try converter.readTextures();
+
+    var parts: std.ArrayList(Part) = .empty;
+    try parts.append(arena, .{ .name = "world", .model = bsp.models[0], .look = .{} });
+    for (entities) |entity| {
+        const index = entity.model() orelse continue;
+        const look = Look.of(entity) orelse continue;
+        try parts.append(arena, .{
+            .name = try std.fmt.allocPrint(arena, "{s}_{d}", .{ entity.class(), index }),
+            .model = try Bsp.at(bsp.models, index),
+            .origin = entity.numbers("origin", 3) orelse @splat(0),
+            .look = look,
+        });
+    }
+    // Every face needs its place in the lightmap before any vertex is made.
+    for (parts.items) |*part| try converter.gatherLight(part);
+    const light = try converter.lightmap.finish(arena);
+    for (parts.items) |part| try converter.addPart(part);
+
+    var sun = false;
+    for (entities, 0..) |entity, i| {
+        if (i == 0 or entity.model() != null) continue; // the first is the world itself
+        if (!lights.isLight(entity)) {
+            try converter.addEntity(entity);
+            continue;
+        }
+        const is_sun = std.mem.eql(u8, entity.class(), "light_environment");
+        if (is_sun and sun) continue; // only the first one counts, as in the original
+        sun = sun or is_sun;
+        try lights.add(&converter.glb, entity, entities);
+    }
+
+    if (converter.unlit_faces > 0) try diagnostics.print("{d} faces have lost their light and are black\n", .{converter.unlit_faces});
+    return .{
+        .glb = try converter.glb.finish(name, .{
+            .lighting = "external",
+            .lightmap_image = try std.fmt.allocPrint(arena, "{s}" ++ lightmap_suffix, .{name}),
+            .sky_color = sky_color,
+        }),
+        .lightmap = try png.encode(arena, 3, light, converter.lightmap.width),
+    };
+}
+
+/// Whether a model is drawn and solid.
+const Look = struct {
+    drawn: bool = true,
+    solid: bool = true,
+
+    /// How the game has a brush entity, or null for one that is neither.
+    fn of(entity: Entity) ?Look {
+        const class = entity.class();
+        const unseen = [_][]const u8{ "func_bomb_target", "func_buyzone", "func_escapezone", "func_hostage_rescue", "func_ladder", "func_vip_safetyzone" };
+        const unfelt = [_][]const u8{ "func_illusionary", "func_water" };
+        if (std.mem.startsWith(u8, class, "trigger_") or isOneOf(class, &unseen)) return null;
+        // Mode 0 is drawn as it is, whatever the amount.
+        const faded_away = (entity.number("rendermode") orelse 0) != 0 and (entity.number("renderamt") orelse 0) == 0;
+        const look: Look = .{ .drawn = !faded_away, .solid = !isOneOf(class, &unfelt) };
+        return if (look.drawn or look.solid) look else null;
+    }
+};
+
+/// The world, or a brush entity.
+const Part = struct {
+    name: []const u8,
+    model: Bsp.Model,
+    /// Where its geometry's origin is, in units.
+    origin: [3]f32 = @splat(0),
+    look: Look,
+    /// Each face's block in the lightmap.
+    blocks: []const usize = &.{},
+};
+
+const Texture = struct {
+    name: []const u8,
+    width: f32,
+    height: f32,
+    kind: enum { solid, water, hidden, dropped },
+    /// Made when a face first uses it.
+    material: ?usize = null,
+    /// How many textures, from this one on, stand in for each other at
+    /// random (`-0name`, `-1name`, ...).
+    variants: []const usize = &.{},
+};
+
+const Converter = struct {
+    arena: std.mem.Allocator,
+    bsp: Bsp,
+    wads: []const Wad,
+    diagnostics: *std.Io.Writer,
+    glb: Glb,
+    /// One per texture of the map; null for those left out of it.
+    textures: []?Texture = &.{},
+    lightmap: Lightmap = .{},
+    unlit_faces: usize = 0,
+
+    fn readTextures(converter: *Converter) Error!void {
+        converter.textures = try converter.arena.alloc(?Texture, converter.bsp.textureCount());
+        for (converter.textures, 0..) |*texture, i| {
+            texture.* = null;
+            const about = try miptex.info(try converter.bsp.texture(i) orelse continue);
+            texture.* = .{
+                .name = about.name,
+                .width = @floatFromInt(about.width),
+                .height = @floatFromInt(about.height),
+                .kind = if (isOneOf(about.name, &hidden_textures))
+                    .hidden
+                else if (isOneOf(about.name, &dropped_textures))
+                    .dropped
+                else if (std.mem.startsWith(u8, about.name, "!"))
+                    .water
+                else
+                    .solid,
+            };
+        }
+        for (converter.textures) |*texture| {
+            if (texture.*) |*t| t.variants = try converter.findVariants(t.name);
+        }
+    }
+
+    /// The textures that take turns with the one of `name`, in their order.
+    fn findVariants(converter: *Converter, name: []const u8) Error![]const usize {
+        if (name.len < 3 or name[0] != '-') return &.{};
+        var found: std.ArrayList(usize) = .empty;
+        for ('0'..'9' + 1) |digit| {
+            for (converter.textures, 0..) |texture, i| {
+                const other = (texture orelse continue).name;
+                if (other.len < 3 or other[0] != '-' or other[1] != digit or !std.ascii.eqlIgnoreCase(other[2..], name[2..])) continue;
+                try found.append(converter.arena, i);
+                break;
+            }
+        }
+        return found.items;
+    }
+
+    fn textureOf(converter: *Converter, placement: Bsp.TexturePlacement) Error!?*Texture {
+        if (placement.texture >= converter.textures.len) return error.BadMap;
+        return if (converter.textures[placement.texture]) |*texture| texture else null;
+    }
+
+    /// Puts the light of `part`'s faces in the lightmap.
+    fn gatherLight(converter: *Converter, part: *Part) Error!void {
+        const faces = try converter.bsp.modelFaces(part.model);
+        const blocks = try converter.arena.alloc(usize, faces.len);
+        for (blocks, faces) |*block, face| {
+            block.* = try converter.lightmap.add(converter.arena, try converter.faceLight(face) orelse evenly(255));
+        }
+        part.blocks = blocks;
+    }
+
+    /// The light on `face`, or null for one the game draws at full brightness.
+    fn faceLight(converter: *Converter, face: Bsp.Face) Error!?Lightmap.Block {
+        const placement = try Bsp.at(converter.bsp.texture_placements, face.texture_placement);
+        const texture = try converter.textureOf(placement) orelse return null;
+        if (texture.kind != .solid) return null;
+        if (converter.bsp.lighting.len == 0) return null;
+        const corners = try converter.bsp.faceCorners(converter.arena, face);
+        const extent: LightExtent = try .of(corners, placement);
+        const count = @as(usize, extent.width) * extent.height;
+        const style_count = std.mem.findScalar(u8, &face.styles, Bsp.no_style) orelse face.styles.len;
+        const end = @as(u64, face.light_offset) + count * 3 * style_count;
+        if (face.light_offset == Bsp.no_light or style_count == 0) return evenly(0);
+        if (end > converter.bsp.lighting.len) {
+            converter.unlit_faces += 1;
+            return evenly(0);
+        }
+        const styles = std.mem.bytesAsSlice([3]u8, converter.bsp.lighting[face.light_offset..@intCast(end)]);
+        const texels = try converter.arena.alloc([3]u8, count);
+        for (texels, 0..) |*texel, i| for (texel, 0..) |*out, channel| {
+            var sum: u32 = 0;
+            for (0..style_count) |style| sum += styles[style * count + i][channel];
+            out.* = brightness.light(sum);
+        };
+        return .{ .width = extent.width, .height = extent.height, .texels = texels };
+    }
+
+    /// Adds `part` as up to three nodes: what is solid, water, and what is solid but not drawn.
+    fn addPart(converter: *Converter, part: Part) Error!void {
+        const Group = std.AutoArrayHashMapUnmanaged(usize, Glb.Triangles);
+        var shown: Group = .empty;
+        var water: Group = .empty;
+        var hidden: Group = .empty;
+        for (try converter.bsp.modelFaces(part.model), part.blocks) |face, block| {
+            const placement = try Bsp.at(converter.bsp.texture_placements, face.texture_placement);
+            const base = try converter.textureOf(placement) orelse continue;
+            const corners = try converter.bsp.faceCorners(converter.arena, face);
+            const extent: LightExtent = try .of(corners, placement);
+            const texture = if (base.variants.len == 0) base else &converter.textures[base.variants[extent.pick(base.*, base.variants.len)]].?;
+            const group = switch (texture.kind) {
+                .dropped => continue,
+                .hidden => &hidden,
+                .water => &water,
+                .solid => if (part.look.drawn) &shown else &hidden,
+            };
+            const material = try converter.materialOf(texture);
+            const entry = try group.getOrPutValue(converter.arena, material, .{ .material = material });
+            try converter.addFace(entry.value_ptr, face, corners, placement, texture.*, extent, block);
+        }
+        try converter.addGroup(part, "", shown.values(), if (part.look.solid) null else "no_collision");
+        try converter.addGroup(part, "_water", water.values(), "no_collision");
+        if (part.look.solid) try converter.addGroup(part, "_hidden", hidden.values(), "no_render");
+    }
+
+    fn addGroup(converter: *Converter, part: Part, suffix: []const u8, triangles: []const Glb.Triangles, property: ?[]const u8) Error!void {
+        if (triangles.len == 0) return;
+        const name = try std.fmt.allocPrint(converter.arena, "{s}{s}", .{ part.name, suffix });
+        var extras: std.json.ObjectMap = .empty;
+        if (property) |key| try extras.put(converter.arena, key, .{ .bool = true });
+        try converter.glb.addNode(.{
+            .name = name,
+            .translation = space.point(part.origin),
+            .mesh = try converter.glb.addMesh(name, triangles),
+            .extras = if (property != null) .{ .object = extras } else null,
+        });
+    }
+
+    fn addFace(
+        converter: *Converter,
+        triangles: *Glb.Triangles,
+        face: Bsp.Face,
+        corners: []const [3]f32,
+        placement: Bsp.TexturePlacement,
+        texture: Texture,
+        extent: LightExtent,
+        block: usize,
+    ) Error!void {
+        const arena = converter.arena;
+        const normal = try converter.bsp.faceNormal(face);
+        const first: u32 = @intCast(triangles.positions.items.len);
+        const fan = polygon.fan(corners);
+        const middle = polygon.middle(corners);
+        const lit = converter.lightmap.blocks.items[block].width > 1;
+        for (0..corners.len + @intFromBool(fan == .middle)) |i| {
+            const corner = if (i < corners.len) corners[i] else middle;
+            const texel = texelAt(placement, corner);
+            try triangles.positions.append(arena, space.point(corner));
+            try triangles.normals.append(arena, space.direction(normal));
+            try triangles.uvs.append(arena, .{ texel[0] / texture.width, texel[1] / texture.height });
+            try triangles.lightmap_uvs.append(arena, converter.lightmap.uv(block, if (lit) extent.lightAt(texel) else .{ 0, 0 }));
+        }
+        const count: u32 = @intCast(corners.len);
+        const forward = polygon.isCounterClockwise(corners, normal);
+        const center: u32, const start: u32, const triangle_count: u32 = switch (fan) {
+            .corner => |corner| .{ @intCast(corner), @intCast(corner + 1), count - 2 },
+            .middle => .{ count, 0, count },
+        };
+        for (0..triangle_count) |i| {
+            const a = first + (start + @as(u32, @intCast(i))) % count;
+            const b = first + (start + @as(u32, @intCast(i)) + 1) % count;
+            try triangles.indices.appendSlice(arena, &if (forward) .{ first + center, a, b } else .{ first + center, b, a });
+        }
+    }
+
+    fn materialOf(converter: *Converter, texture: *Texture) Error!usize {
+        if (texture.material) |material| return material;
+        var material: Glb.json.Material = .{ .name = texture.name };
+        if (texture.kind == .hidden) {
+            // Sound goes on into the sky, and players do not.
+            var extras: std.json.ObjectMap = .empty;
+            try extras.put(converter.arena, "acoustic", .{ .string = "none" });
+            material.extras = .{ .object = extras };
+        } else if (try converter.findTexels(texture.name)) |bytes| {
+            const image = try miptex.decode(converter.arena, bytes);
+            const file = try png.encode(converter.arena, 4, image.texels, image.width);
+            material.pbrMetallicRoughness.baseColorTexture = .{ .index = try converter.glb.addImage(texture.name, file) };
+            if (miptex.hasHoles(texture.name)) material.alphaMode = .MASK;
+        } else {
+            try converter.diagnostics.print("texture {s} is in none of the map's wad files\n", .{texture.name});
+        }
+        texture.material = try converter.glb.addMaterial(material);
+        return texture.material.?;
+    }
+
+    /// The texture `name` with its texels: the map's own, or a `.wad` file's.
+    fn findTexels(converter: *Converter, name: []const u8) Error!?[]const u8 {
+        for (0..converter.textures.len) |i| {
+            const bytes = try converter.bsp.texture(i) orelse continue;
+            const about = try miptex.info(bytes);
+            if (about.has_texels and std.mem.eql(u8, about.name, name)) return bytes;
+        }
+        for (converter.wads) |wad| if (wad.find(name)) |bytes| return bytes;
+        return null;
+    }
+
+    /// Adds `entity` with its own class and keys, for the game to read.
+    fn addEntity(converter: *Converter, entity: Entity) Error!void {
+        const class = entity.class();
+        if (class.len == 0) return;
+        var origin = entity.numbers("origin", 3) orelse [3]f32{ 0, 0, 0 };
+        if (isOneOf(class, &player_spawns)) origin[2] -= player_middle;
+        var extras: std.json.ObjectMap = .empty;
+        try extras.put(converter.arena, "class", .{ .string = class });
+        for (entity.pairs) |pair| {
+            if (!std.mem.eql(u8, pair.key, "classname")) try extras.put(converter.arena, pair.key, .{ .string = pair.value });
+        }
+        try converter.glb.addNode(.{
+            .name = class,
+            .translation = space.point(origin),
+            .rotation = space.facing(entity.yaw()),
+            .extras = .{ .object = extras },
+        });
+    }
+};
+
+/// The part of a face's texture its lightmap covers, in lightmap texels.
+const LightExtent = struct {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+
+    fn of(corners: []const [3]f32, placement: Bsp.TexturePlacement) Bsp.Error!LightExtent {
+        var low: [2]f32 = @splat(std.math.inf(f32));
+        var high: [2]f32 = @splat(-std.math.inf(f32));
+        for (corners) |corner| for (&low, &high, texelAt(placement, corner)) |*least, *most, texel| {
+            least.* = @min(least.*, texel);
+            most.* = @max(most.*, texel);
+        };
+        var first: [2]i32 = undefined;
+        var size: [2]u32 = undefined;
+        for (&first, &size, low, high) |*start, *len, least, most| {
+            const from = @floor(least / texels_per_light);
+            const to = @ceil(most / texels_per_light);
+            if (!(@abs(from) < 1e9) or !(to - from < 1e6)) return error.BadMap;
+            start.* = @intFromFloat(from);
+            len.* = @as(u32, @intFromFloat(to - from)) + 1;
+        }
+        if (placement.flags == 0 and (size[0] > face_light_max or size[1] > face_light_max)) return error.BadMap;
+        return .{ .left = first[0], .top = first[1], .width = size[0], .height = size[1] };
+    }
+
+    /// Where a texel of the texture is in the lightmap; whole numbers are the middles of its texels.
+    fn lightAt(extent: LightExtent, texel: [2]f32) [2]f32 {
+        return .{
+            texel[0] / texels_per_light - @as(f32, @floatFromInt(extent.left)),
+            texel[1] / texels_per_light - @as(f32, @floatFromInt(extent.top)),
+        };
+    }
+
+    /// Which of `count` stand-in textures a face with this extent shows: the
+    /// same for the whole square of texture it is in, and no pattern across them.
+    fn pick(extent: LightExtent, texture: Texture, count: usize) usize {
+        const column = @divFloor(extent.left * texels_per_light, @as(i32, @intFromFloat(texture.width)));
+        const row = @divFloor(extent.top * texels_per_light, @as(i32, @intFromFloat(texture.height)));
+        return @intCast(std.hash.Wyhash.hash(0, std.mem.asBytes(&[2]i32{ column, row })) % count);
+    }
+};
+
+/// The texel of the texture under `position`. Rounded once, as the original
+/// compiler did: a lightmap's size hangs on it.
+fn texelAt(placement: Bsp.TexturePlacement, position: [3]f32) [2]f32 {
+    var texel: [2]f32 = undefined;
+    for (&texel, placement.axes) |*out, axis| {
+        var sum: f64 = axis[3];
+        for (position, axis[0..3]) |p, a| sum += @as(f64, p) * a;
+        out.* = @floatCast(sum);
+    }
+    return texel;
+}
+
+/// A block of one light everywhere.
+fn evenly(comptime light: u8) Lightmap.Block {
+    return .{ .width = 1, .height = 1, .texels = &.{@splat(light)} };
+}
+
+fn isOneOf(name: []const u8, names: []const []const u8) bool {
+    for (names) |other| if (std.ascii.eqlIgnoreCase(name, other)) return true;
+    return false;
+}
+
+const testing = std.testing;
+const test_map = @import("test_map.zig");
+
+/// The JSON of the map `options` make, converted.
+fn convertTest(arena: std.mem.Allocator, options: test_map.Options, diagnostics: *std.Io.Writer) !std.json.Value {
+    const result = try convert(arena, try test_map.build(arena, options), "test", &.{}, diagnostics);
+    const len = std.mem.readInt(u32, result.glb[12..16], .little);
+    try testing.expectEqual(result.glb.len, std.mem.readInt(u32, result.glb[8..12], .little));
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, result.glb[20..][0..len], .{});
+}
+
+fn findNode(root: std.json.Value, name: []const u8) ?std.json.Value {
+    for (root.object.get("nodes").?.array.items) |node| {
+        if (std.mem.eql(u8, node.object.get("name").?.string, name)) return node;
+    }
+    return null;
+}
+
+fn number(value: std.json.Value) f64 {
+    return if (value == .integer) @floatFromInt(value.integer) else value.float;
+}
+
+test "a map becomes nodes Ousia knows, with its spawns at their feet" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    const root = try convertTest(arena.allocator(), .{ .entities =
+        \\{ "classname" "worldspawn" }
+        \\{ "classname" "info_player_start" "origin" "40 80 36" "angle" "90" }
+        \\{ "classname" "func_illusionary" "model" "*1" "origin" "0 0 40" }
+        \\{ "classname" "func_buyzone" "model" "*1" }
+        \\{ "classname" "light" "origin" "0 0 100" "_light" "255 255 255 100" }
+    }, &messages.writer);
+    try testing.expectEqualStrings("", messages.written());
+
+    try testing.expectEqual(null, findNode(root, "world").?.object.get("extras"));
+    const see_through = findNode(root, "func_illusionary_1").?;
+    try testing.expect(see_through.object.get("extras").?.object.get("no_collision").?.bool);
+    try testing.expectApproxEqAbs(1, number(see_through.object.get("translation").?.array.items[1]), 1e-6);
+    try testing.expectEqual(null, findNode(root, "func_buyzone_1"));
+    try testing.expect(findNode(root, "light").?.object.get("extensions") != null);
+
+    const spawn = findNode(root, "info_player_start").?.object;
+    try testing.expectEqualStrings("info_player_start", spawn.get("extras").?.object.get("class").?.string);
+    const at = spawn.get("translation").?.array.items;
+    try testing.expectApproxEqAbs(1, number(at[0]), 1e-6);
+    try testing.expectApproxEqAbs(0, number(at[1]), 1e-6);
+    try testing.expectApproxEqAbs(-2, number(at[2]), 1e-6);
+
+    const scene = root.object.get("scenes").?.array.items[0].object.get("extras").?.object;
+    try testing.expectEqualStrings("external", scene.get("lighting").?.string);
+    try testing.expectEqualStrings("test_lightmap.png", scene.get("lightmap_image").?.string);
+}
+
+test "the sky is solid and not drawn, and a missing texture is told" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    const sky = try convertTest(arena.allocator(), .{ .texture_name = "SKY" }, &messages.writer);
+    try testing.expectEqual(null, findNode(sky, "world"));
+    try testing.expect(findNode(sky, "world_hidden").?.object.get("extras").?.object.get("no_render").?.bool);
+    try testing.expectEqualStrings("", messages.written());
+    _ = try convertTest(arena.allocator(), .{ .texture_name = "crate", .has_texels = false }, &messages.writer);
+    try testing.expect(std.mem.find(u8, messages.written(), "crate") != null);
+}
+
+test "light that ends too early leaves a black face, not a failure" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    _ = try convertTest(arena.allocator(), .{ .light_len = 10 }, &messages.writer);
+    try testing.expect(messages.written().len > 0);
+}
