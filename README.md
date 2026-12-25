@@ -6,7 +6,7 @@ Converts Counter-Strike 1.6 and Half-Life maps (`.bsp` version 30) to maps for t
 zig build run -- <Half-Life>/cstrike/maps/de_dust2.bsp converted
 ```
 
-writes `converted/de_dust2.glb` and `converted/de_dust2_lightmap.png`. Run it on the map in the game's own folder, as the textures are found from there. A map converted before is kept, as you may have changed it: add `--overwrite` to lose those changes.
+writes `converted/de_dust2.glb`, `converted/de_dust2_lightmap.png`, and the map's sky, `converted/skies/des.hdr`, which other maps may share. Run it on the map in the game's own folder, as the textures and the sky are found from there. A map converted before is kept, as you may have changed it: add `--overwrite` to lose those changes.
 
 Your own copy of the game is the source. The maps, textures, and sounds are Valve's, or their makers': do not share or commit what this writes without their leave.
 
@@ -18,12 +18,13 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | Textures | From the map or its `.wad` files, as bright as the game shows them at its default settings. Names starting with `{` have holes, and `-0` to `-9` take turns at random |
 | Light | The map's own, as one lightmap image. Styles that flicker or switch are at their normal brightness |
 | Lamps and the sun | Lights, unused until you light the map again (below). Their strength is close, not equal |
+| The sky's pictures | One image all round, as a Radiance `.hdr`, as bright as the game shows them. The entity `worldspawn` names it in `skyname` |
 | Sky and other hidden surfaces | Solid and not drawn, in meshes ending in `_hidden` |
 | Water | Drawn and not solid, in meshes ending in `_water` |
 | Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and using a door opens it, at its own speed and as long. Not yet: what only a trigger breaks, and doors that turn about a level axis; both are solid and stay put |
 | Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
 
-Not yet: the pictures of the sky, buttons and triggers, doors that open when touched, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites.
+Not yet: buttons and triggers, doors that open when touched, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites.
 
 ## Changing a map
 
@@ -31,7 +32,7 @@ Open the `.glb` in Blender, change it, and export it as Ousia's `doc/MAPS.md` sa
 
 ## Code
 
-`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`). `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
+`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`); `src/sky.zig` turns the sky's six pictures (`tga.zig`) into one. `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
 
 # ☦
 

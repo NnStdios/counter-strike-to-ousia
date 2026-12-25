@@ -13,6 +13,7 @@ const miptex = @import("miptex.zig");
 const movers = @import("movers.zig");
 const png = @import("png.zig");
 const polygon = @import("polygon.zig");
+const sky = @import("sky.zig");
 const space = @import("space.zig");
 const Entity = entities_format.Entity;
 
@@ -77,7 +78,11 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
 
     var sun = false;
     for (entities, 0..) |entity, i| {
-        if (i == 0 or entity.model() != null) continue; // the first is the world itself
+        if (i == 0) {
+            try converter.addWorldEntity(entity);
+            continue;
+        }
+        if (entity.model() != null) continue;
         if (!lights.isLight(entity)) {
             try converter.addEntity(entity);
             continue;
@@ -352,6 +357,17 @@ const Converter = struct {
         return null;
     }
 
+    /// Adds the map's own keys, such as its title, and the name of its sky.
+    fn addWorldEntity(converter: *Converter, entity: Entity) Error!void {
+        var pairs: std.ArrayList(Entity.Pair) = .empty;
+        for (entity.pairs) |pair| {
+            // Paths on the mapper's own computer, and what is given below.
+            if (!isOneOf(pair.key, &.{ "wad", "skyname" })) try pairs.append(converter.arena, pair);
+        }
+        try pairs.append(converter.arena, .{ .key = "skyname", .value = try sky.nameOf(converter.arena, entity) });
+        try converter.addEntity(.{ .pairs = pairs.items });
+    }
+
     /// Adds `entity` with its own class and keys, for the game to read.
     fn addEntity(converter: *Converter, entity: Entity) Error!void {
         const class = entity.class();
@@ -465,7 +481,7 @@ test "a map becomes nodes Ousia knows, with its spawns at their feet" {
     defer arena.deinit();
     var messages: std.Io.Writer.Allocating = .init(arena.allocator());
     const root = try convertTest(arena.allocator(), .{ .entities =
-        \\{ "classname" "worldspawn" }
+        \\{ "classname" "worldspawn" "wad" "c:\\half.wad" "skyname" "Snow" }
         \\{ "classname" "info_player_start" "origin" "40 80 36" "angle" "90" }
         \\{ "classname" "func_illusionary" "model" "*1" "origin" "0 0 40" }
         \\{ "classname" "func_buyzone" "model" "*1" }
@@ -479,6 +495,10 @@ test "a map becomes nodes Ousia knows, with its spawns at their feet" {
     try testing.expectApproxEqAbs(1, number(see_through.object.get("translation").?.array.items[1]), 1e-6);
     try testing.expectEqual(null, findNode(root, "func_buyzone_1"));
     try testing.expect(findNode(root, "light").?.object.get("extensions") != null);
+
+    const world = findNode(root, "worldspawn").?.object.get("extras").?.object;
+    try testing.expectEqualStrings("snow", world.get("skyname").?.string);
+    try testing.expectEqual(null, world.get("wad"));
 
     const spawn = findNode(root, "info_player_start").?.object;
     try testing.expectEqualStrings("info_player_start", spawn.get("extras").?.object.get("class").?.string);
@@ -514,9 +534,9 @@ test "the sky is solid and not drawn, and a missing texture is told" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var messages: std.Io.Writer.Allocating = .init(arena.allocator());
-    const sky = try convertTest(arena.allocator(), .{ .texture_name = "SKY" }, &messages.writer);
-    try testing.expectEqual(null, findNode(sky, "world"));
-    try testing.expect(findNode(sky, "world_hidden").?.object.get("extras").?.object.get("no_render").?.bool);
+    const root = try convertTest(arena.allocator(), .{ .texture_name = "SKY" }, &messages.writer);
+    try testing.expectEqual(null, findNode(root, "world"));
+    try testing.expect(findNode(root, "world_hidden").?.object.get("extras").?.object.get("no_render").?.bool);
     try testing.expectEqualStrings("", messages.written());
     _ = try convertTest(arena.allocator(), .{ .texture_name = "crate", .has_texels = false }, &messages.writer);
     try testing.expect(std.mem.find(u8, messages.written(), "crate") != null);

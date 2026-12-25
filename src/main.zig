@@ -4,16 +4,20 @@ const std = @import("std");
 const Wad = @import("Wad.zig");
 const convert = @import("convert.zig");
 const entities = @import("entities.zig");
+const sky = @import("sky.zig");
+const tga = @import("tga.zig");
 const Bsp = @import("Bsp.zig");
 
 const usage =
     \\usage: counter-strike-to-ousia <map.bsp> [<output folder>] [--overwrite]
     \\
     \\  Writes <map>.glb and the light the map came with, <map>_lightmap.png, to the
-    \\  output folder, or where you are. A map that is there already is kept, as you
-    \\  may have changed it, unless you add --overwrite.
+    \\  output folder, or where you are, and its sky, <sky>.hdr, to the folder skies
+    \\  there. A map that is there already is kept, as you may have changed it,
+    \\  unless you add --overwrite.
     \\
-    \\  Run it on the map in the game's own folder: its textures are found from there.
+    \\  Run it on the map in the game's own folder: its textures and sky are found
+    \\  from there.
     \\
 ;
 
@@ -79,23 +83,61 @@ fn run(arena: std.mem.Allocator, io: std.Io, args: Arguments) !void {
     const result = try convert.convert(arena, bytes, name, wads, &diagnostics.writer);
     try output.writeFile(io, .{ .sub_path = lightmap_path, .data = result.lightmap });
     try output.writeFile(io, .{ .sub_path = glb_path, .data = result.glb });
+    try writeSky(arena, io, args, output, bytes, &diagnostics.writer);
     std.debug.print("{s}wrote {s} and {s}\n", .{ diagnostics.written(), glb_path, lightmap_path });
+}
+
+/// Writes the sky of the map in `bytes` to the folder `skies` in `output`.
+/// Maps share skies, so one that is there already is kept too.
+fn writeSky(arena: std.mem.Allocator, io: std.Io, args: Arguments, output: std.Io.Dir, bytes: []const u8, diagnostics: *std.Io.Writer) !void {
+    const parsed = try entities.parse(arena, (try Bsp.parse(bytes)).entities);
+    if (parsed.len == 0) return;
+    const name = try sky.nameOf(arena, parsed[0]);
+    const file_name = try std.fmt.allocPrint(arena, "{s}.hdr", .{name});
+    if (std.mem.findAny(u8, name, "/\\") != null) return diagnostics.print("the sky's name, {s}, is no file's\n", .{name});
+    var skies = try output.createDirPathOpen(io, "skies", .{});
+    defer skies.close(io);
+    if (!args.overwrite) if (skies.access(io, file_name, .{})) |_| return else |err| if (err != error.FileNotFound) return err;
+
+    var sides: sky.Sides = undefined;
+    for (&sides, sky.side_suffixes) |*side, suffix| {
+        const picture = try std.fmt.allocPrint(arena, "{s}{s}.tga", .{ name, suffix });
+        const file = try findFile(arena, io, args.map, &sky_folders, picture) orelse {
+            return diagnostics.print("the sky's picture {s} was not found, so the map has no sky of its own\n", .{picture});
+        };
+        side.* = tga.decode(arena, file) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadPicture => return diagnostics.print("the sky's picture {s} cannot be read, so the map has no sky of its own\n", .{picture}),
+        };
+    }
+    try skies.writeFile(io, .{ .sub_path = file_name, .data = try sky.panorama(arena, sides) });
+}
+
+/// Where the game keeps textures and skies, from the folder of its maps.
+const wad_folders = [_][]const u8{ ".", "..", "../../cstrike", "../../valve" };
+const sky_folders = [_][]const u8{ "../gfx/env", "../../cstrike/gfx/env", "../../valve/gfx/env" };
+
+/// The file `name` in the first of `folders`, seen from the folder of the map at `map_path`, that has it.
+fn findFile(arena: std.mem.Allocator, io: std.Io, map_path: []const u8, folders: []const []const u8, name: []const u8) !?[]const u8 {
+    const maps = std.Io.Dir.path.dirname(map_path) orelse ".";
+    for (folders) |folder| {
+        const full = try std.Io.Dir.path.join(arena, &.{ maps, folder });
+        if (try readIgnoringCase(arena, io, full, name)) |file| return file;
+    }
+    return null;
 }
 
 /// The `.wad` files the map in `bytes` names, from the folders the game at `map_path` keeps them in.
 fn readWads(arena: std.mem.Allocator, io: std.Io, map_path: []const u8, bytes: []const u8, diagnostics: *std.Io.Writer) ![]const Wad {
     const parsed = try entities.parse(arena, (try Bsp.parse(bytes)).entities);
     if (parsed.len == 0) return &.{};
-    const maps = std.Io.Dir.path.dirname(map_path) orelse ".";
     var wads: std.ArrayList(Wad) = .empty;
     var names = std.mem.tokenizeScalar(u8, parsed[0].get("wad") orelse "", ';');
     while (names.next()) |path| {
         // The path is one on the mapper's own computer; only the file's name matters.
         const name = path[if (std.mem.findLastAny(u8, path, "/\\")) |slash| slash + 1 else 0..];
-        const found = for ([_][]const u8{ ".", "..", "../../cstrike", "../../valve" }) |folder| {
-            const full = try std.Io.Dir.path.join(arena, &.{ maps, folder });
-            if (try readIgnoringCase(arena, io, full, name)) |file| break file;
-        } else continue; // most maps name files they use nothing of
+        // Most maps name files they use nothing of.
+        const found = try findFile(arena, io, map_path, &wad_folders, name) orelse continue;
         try wads.append(arena, Wad.parse(found) catch {
             try diagnostics.print("{s} is damaged and was left out\n", .{name});
             continue;
@@ -127,7 +169,9 @@ test {
     _ = @import("movers.zig");
     _ = @import("png.zig");
     _ = @import("polygon.zig");
+    _ = sky;
     _ = @import("space.zig");
+    _ = tga;
 }
 
 test "arguments in any order" {
