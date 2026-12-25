@@ -20,9 +20,11 @@ const only_triggered = 1;
 /// `spawnflags` of a door.
 const starts_open = 1;
 const turns_backwards = 2;
+const one_way = 16;
 const stays_until_used = 32;
 const turns_about_x = 64;
 const turns_about_y = 128;
+const only_used = 256;
 
 /// The `material` of glass that never breaks.
 const unbreakable_glass = 7;
@@ -70,6 +72,7 @@ fn turningDoor(arena: std.mem.Allocator, entity: Entity) error{OutOfMemory}!?Mov
     const degrees = entity.number("distance") orelse 0;
     if (degrees == 0) return null;
     var properties = try door(arena, entity, @abs(degrees));
+    try properties.put(arena, "swings_away", .{ .bool = !has(entity, one_way) });
     try properties.put(arena, "turn_degrees", .{ .float = if (has(entity, turns_backwards)) -degrees else degrees });
     return .{ .properties = properties };
 }
@@ -84,6 +87,9 @@ fn door(arena: std.mem.Allocator, entity: Entity, distance: f32) error{OutOfMemo
         try properties.put(arena, "class", .{ .string = "door" });
         try properties.put(arena, "wait_seconds", .{ .float = entity.number("wait") orelse 0 });
     }
+    // One with a name waits for a trigger to open it.
+    const name: []const u8 = entity.get("targetname") orelse "";
+    try properties.put(arena, "opens_on_touch", .{ .bool = !has(entity, only_used) and name.len == 0 });
     const speed = entity.number("speed") orelse 0;
     try properties.put(arena, "travel_seconds", .{ .float = distance / if (speed > 0) speed else door_speed });
     try properties.put(arena, "blocked_damage", .{ .float = entity.number("dmg") orelse 0 });
@@ -149,6 +155,24 @@ test "a turning door turns as far as it says, and only upright ones do" {
     try testing.expectEqual(-90, back.properties.get("turn_degrees").?.float);
     try testing.expectApproxEqAbs(0.9, back.properties.get("travel_seconds").?.float, 1e-6);
     try testing.expectEqual(null, try testMover(arena, &.{ .{ .key = "classname", .value = "func_door_rotating" }, .{ .key = "distance", .value = "90" }, .{ .key = "spawnflags", .value = "64" } }));
+}
+
+test "a door opens on touch unless it is only used or has a name, and swings away unless it is one-way" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const door_pairs = [_]Entity.Pair{ .{ .key = "classname", .value = "func_door_rotating" }, .{ .key = "distance", .value = "90" } };
+    const cases = [_]struct { pair: Entity.Pair, touch: bool, away: bool }{
+        .{ .pair = .{ .key = "spawnflags", .value = "0" }, .touch = true, .away = true },
+        .{ .pair = .{ .key = "spawnflags", .value = "256" }, .touch = false, .away = true },
+        .{ .pair = .{ .key = "spawnflags", .value = "16" }, .touch = true, .away = false },
+        .{ .pair = .{ .key = "targetname", .value = "gate" }, .touch = false, .away = true },
+    };
+    for (cases) |case| {
+        const mover = (try of(arena, .{ .pairs = &(door_pairs ++ .{case.pair}) }, test_model)).?;
+        try testing.expectEqual(case.touch, mover.properties.get("opens_on_touch").?.bool);
+        try testing.expectEqual(case.away, mover.properties.get("swings_away").?.bool);
+    }
 }
 
 test "what only a trigger breaks, and unbreakable glass, are no breakables" {

@@ -21,10 +21,10 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | The sky's pictures | One image all round, as a Radiance `.hdr`, as bright as the game shows them. The entity `worldspawn` names it in `skyname` |
 | Sky and other hidden surfaces | Solid and not drawn, in meshes ending in `_hidden` |
 | Water | Drawn and not solid, in meshes ending in `_water` |
-| Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and using a door opens it, at its own speed and as long. Not yet: what only a trigger breaks, and doors that turn about a level axis; both are solid and stay put |
+| Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and walking into a door or using it opens it, away from the player, at its own speed and as long. Not yet: what only a trigger breaks, and doors that turn about a level axis; both are solid and stay put |
 | Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
 
-Not yet: buttons and triggers, doors that open when touched, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites.
+Not yet: buttons and triggers, ladders, see-through brush entities, invisible walls (`clip`), decals, and areas such as buy zones and bomb sites.
 
 ## Changing a map
 
