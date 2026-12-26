@@ -20,11 +20,15 @@ pub const json = struct {
         name: []const u8,
         pbrMetallicRoughness: struct {
             baseColorTexture: ?struct { index: usize } = null,
+            baseColorFactor: ?[4]f32 = null,
             metallicFactor: f32 = 0,
             roughnessFactor: f32 = 1,
         } = .{},
-        alphaMode: ?enum { MASK } = null,
-        extensions: struct { KHR_materials_specular: struct { specularFactor: f32 = 0 } = .{} } = .{},
+        alphaMode: ?enum { MASK, BLEND } = null,
+        extensions: struct {
+            KHR_materials_specular: struct { specularFactor: f32 = 0 } = .{},
+            KHR_materials_transmission: ?struct { transmissionFactor: f32 } = null,
+        } = .{},
         extras: ?std.json.Value = null,
     };
 
@@ -139,12 +143,18 @@ pub fn finish(glb: *Glb, scene_name: []const u8, scene_properties: anytype) erro
     const scene_nodes = try glb.arena.alloc(usize, glb.nodes.items.len);
     for (scene_nodes, 0..) |*node, i| node.* = i;
     const lit = glb.lights.items.len > 0;
-    const used: []const []const u8 = if (lit) &.{ "KHR_materials_specular", "KHR_lights_punctual" } else &.{"KHR_materials_specular"};
+    const clear = for (glb.materials.items) |material| {
+        if (material.extensions.KHR_materials_transmission != null) break true;
+    } else false;
+    var used: std.ArrayList([]const u8) = .empty;
+    try used.append(glb.arena, "KHR_materials_specular");
+    if (clear) try used.append(glb.arena, "KHR_materials_transmission");
+    if (lit) try used.append(glb.arena, "KHR_lights_punctual");
     const Lights = struct { KHR_lights_punctual: struct { lights: []const json.Light } };
     // glTF allows no empty lists.
     const text = try std.json.Stringify.valueAlloc(glb.arena, .{
         .asset = .{ .version = "2.0", .generator = "counter-strike-to-ousia" },
-        .extensionsUsed = used,
+        .extensionsUsed = used.items,
         .extensions = @as(?Lights, if (lit) .{ .KHR_lights_punctual = .{ .lights = glb.lights.items } } else null),
         .scene = 0,
         .scenes = .{.{ .name = scene_name, .nodes = scene_nodes, .extras = scene_properties }},

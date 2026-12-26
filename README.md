@@ -16,6 +16,7 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 |---|---|
 | Its shape | One mesh for the world and one for each brush entity, at 1 unit = 2.5 cm: a player is 0.8 by 1.8 m and jumps and gaps are what they were |
 | Textures | From the map or its `.wad` files, as bright as the game shows them at its default settings. Names starting with `{` have holes, and `-0` to `-9` take turns at random |
+| See-through things | What is faded or adds its light in the game is see-through here too. Glass, told by `glass` or `window` in its texture's name, is real glass |
 | Light | The map's own, as one lightmap image. Styles that flicker or switch are at their normal brightness |
 | Lamps and the sun | Lights, unused until you light the map again (below). Their strength is close, not equal |
 | The sky's pictures | One image all round, as a Radiance `.hdr`, as bright as the game shows them. The entity `worldspawn` names it in `skyname` |
@@ -27,7 +28,7 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | Areas: every `trigger_`, buy zones, bomb sites, and rescue zones | An empty in the middle of the floor of the box round it, with its `class`, keys, and `size` in metres |
 | Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
 
-Not yet: ladders, see-through brush entities, invisible walls (`clip`), and decals.
+Not yet: ladders, invisible walls (`clip`), and decals.
 
 ## Changing a map
 
@@ -35,7 +36,7 @@ Open the `.glb` in Blender, change it, and export it as Ousia's `doc/MAPS.md` sa
 
 ## Code
 
-`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`); `src/sky.zig` turns the sky's six pictures (`tga.zig`) into one. `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
+`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`, `Fade.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`); `src/sky.zig` turns the sky's six pictures (`tga.zig`) into one. `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
 
 # ☦
 

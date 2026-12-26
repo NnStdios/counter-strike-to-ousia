@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Bsp = @import("Bsp.zig");
+const Fade = @import("Fade.zig");
 const Glb = @import("Glb.zig");
 const Lightmap = @import("Lightmap.zig");
 const Wad = @import("Wad.zig");
@@ -41,6 +42,9 @@ const player_spawns = [_][]const u8{ "info_player_start", "info_player_deathmatc
 
 /// Light from beyond the map on what moves in it.
 const sky_color = [3]f32{ 0.3, 0.36, 0.45 };
+
+/// Smooth enough to mirror, with a soft edge.
+const glass_roughness = 0.05;
 
 /// Textures of faces that are solid but not drawn.
 const hidden_textures = [_][]const u8{ "sky", "null", "clip" };
@@ -107,19 +111,19 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
     };
 }
 
-/// Whether a model is drawn and solid.
+/// Whether a model is drawn and solid, and how much shows through it.
 const Look = struct {
     drawn: bool = true,
     solid: bool = true,
+    fade: Fade = .{},
 
     /// How the game has a brush entity, or null for one that is neither.
     fn of(entity: Entity) ?Look {
         const class = entity.class();
         const unfelt = [_][]const u8{ "func_illusionary", "func_water" };
         if (isArea(entity) or std.mem.eql(u8, class, "func_ladder")) return null;
-        // Mode 0 is drawn as it is, whatever the amount.
-        const faded_away = (entity.number("rendermode") orelse 0) != 0 and (entity.number("renderamt") orelse 0) == 0;
-        const look: Look = .{ .drawn = !faded_away, .solid = !isOneOf(class, &unfelt) };
+        const fade: Fade = .of(entity);
+        const look: Look = .{ .drawn = fade.amount > 0, .solid = !isOneOf(class, &unfelt), .fade = fade };
         return if (look.drawn or look.solid) look else null;
     }
 };
@@ -142,13 +146,49 @@ const Part = struct {
     blocks: []const usize = &.{},
 };
 
+/// How a face shows its texture.
+const Surface = struct {
+    kind: enum {
+        /// Not see-through but where the texture has holes.
+        solid,
+        /// Clear, with its texture faintly on it, and mirroring what is round it.
+        glass,
+        mixed,
+        added,
+    } = .solid,
+    /// `Fade.amount`, in 255ths.
+    amount: u8 = 255,
+
+    fn of(fade: Fade, texture: Texture) Surface {
+        const amount: u8 = @round(fade.amount * 255);
+        const see_through = texture.kind == .solid or texture.kind == .water;
+        if (!see_through) return .{};
+        return switch (fade.kind) {
+            .none => .{},
+            .added => .{ .kind = .added, .amount = amount },
+            .mixed => if (amount == 255) .{} else .{ .kind = if (isGlass(texture.name)) .glass else .mixed, .amount = amount },
+        };
+    }
+
+    /// Its textures' names are all that tells glass from other things in a map.
+    fn isGlass(name: []const u8) bool {
+        for ([_][]const u8{ "glass", "window" }) |word| {
+            if (std.ascii.findIgnoreCase(name, word) != null) return true;
+        }
+        return false;
+    }
+};
+
 const Texture = struct {
     name: []const u8,
     width: f32,
     height: f32,
     kind: enum { solid, water, hidden, dropped },
-    /// Made when a face first uses it.
-    material: ?usize = null,
+    /// Its materials so far, by how faces show it.
+    materials: std.AutoArrayHashMapUnmanaged(Surface, usize) = .empty,
+    image: ?usize = null,
+    /// As `image`, see-through where it is dark.
+    added_image: ?usize = null,
     /// How many textures, from this one on, stand in for each other at
     /// random (`-0name`, `-1name`, ...).
     variants: []const usize = &.{},
@@ -214,16 +254,18 @@ const Converter = struct {
         const faces = try converter.bsp.modelFaces(part.model);
         const blocks = try converter.arena.alloc(usize, faces.len);
         for (blocks, faces) |*block, face| {
-            block.* = try converter.lightmap.add(converter.arena, try converter.faceLight(face) orelse evenly(255));
+            block.* = try converter.lightmap.add(converter.arena, try converter.faceLight(face, part.look.fade) orelse evenly(255));
         }
         part.blocks = blocks;
     }
 
     /// The light on `face`, or null for one the game draws at full brightness.
-    fn faceLight(converter: *Converter, face: Bsp.Face) Error!?Lightmap.Block {
+    fn faceLight(converter: *Converter, face: Bsp.Face, fade: Fade) Error!?Lightmap.Block {
         const placement = try Bsp.at(converter.bsp.texture_placements, face.texture_placement);
         const texture = try converter.textureOf(placement) orelse return null;
         if (texture.kind != .solid) return null;
+        // Glass is lit, unlike in the game, so it does not glow in the dark.
+        if (fade.kind != .none and Surface.of(fade, texture.*).kind != .glass) return null;
         if (converter.bsp.lighting.len == 0) return null;
         const corners = try converter.bsp.faceCorners(converter.arena, face);
         const extent: LightExtent = try .of(corners, placement);
@@ -264,7 +306,7 @@ const Converter = struct {
                 .water => &water,
                 .solid => if (part.look.drawn) &shown else &hidden,
             };
-            const material = try converter.materialOf(texture);
+            const material = try converter.materialOf(texture, .of(part.look.fade, texture.*));
             const entry = try group.getOrPutValue(converter.arena, material, .{ .material = material });
             try converter.addFace(entry.value_ptr, face, corners, placement, texture.*, extent, block);
         }
@@ -334,24 +376,55 @@ const Converter = struct {
         }
     }
 
-    fn materialOf(converter: *Converter, texture: *Texture) Error!usize {
-        if (texture.material) |material| return material;
-        var material: Glb.json.Material = .{ .name = texture.name };
+    fn materialOf(converter: *Converter, texture: *Texture, surface: Surface) Error!usize {
+        const made = try texture.materials.getOrPut(converter.arena, surface);
+        if (made.found_existing) return made.value_ptr.*;
+        var material: Glb.json.Material = .{ .name = switch (surface.kind) {
+            .solid => texture.name,
+            else => |kind| try std.fmt.allocPrint(converter.arena, "{s}_{t}_{d}", .{ texture.name, kind, surface.amount }),
+        } };
         if (texture.kind == .hidden) {
             // Sound goes on into the sky, and players do not.
             var extras: std.json.ObjectMap = .empty;
             try extras.put(converter.arena, "acoustic", .{ .string = "none" });
             material.extras = .{ .object = extras };
-        } else if (try converter.findTexels(texture.name)) |bytes| {
-            const image = try miptex.decode(converter.arena, bytes);
-            const file = try png.encode(converter.arena, 4, image.texels, image.width);
-            material.pbrMetallicRoughness.baseColorTexture = .{ .index = try converter.glb.addImage(texture.name, file) };
+        } else if (try converter.imageOf(texture, surface.kind == .added)) |image| {
+            material.pbrMetallicRoughness.baseColorTexture = .{ .index = image };
             if (miptex.hasHoles(texture.name)) material.alphaMode = .MASK;
         } else {
             try converter.diagnostics.print("texture {s} is in none of the map's wad files\n", .{texture.name});
         }
-        texture.material = try converter.glb.addMaterial(material);
-        return texture.material.?;
+        const amount = @as(f32, @floatFromInt(surface.amount)) / 255;
+        switch (surface.kind) {
+            .solid => {},
+            .glass => {
+                material.pbrMetallicRoughness.roughnessFactor = glass_roughness;
+                material.extensions = .{
+                    .KHR_materials_specular = .{ .specularFactor = 1 },
+                    .KHR_materials_transmission = .{ .transmissionFactor = 1 - amount },
+                };
+            },
+            .mixed, .added => {
+                material.alphaMode = .BLEND;
+                material.pbrMetallicRoughness.baseColorFactor = .{ 1, 1, 1, amount };
+            },
+        }
+        made.value_ptr.* = try converter.glb.addMaterial(material);
+        return made.value_ptr.*;
+    }
+
+    /// The image of `texture`, or null if its texels are nowhere. glTF cannot
+    /// add light, so with `added` it is see-through where it is dark instead.
+    fn imageOf(converter: *Converter, texture: *Texture, added: bool) Error!?usize {
+        const made = if (added) &texture.added_image else &texture.image;
+        if (made.* == null) {
+            const image = try miptex.decode(converter.arena, try converter.findTexels(texture.name) orelse return null);
+            if (added) for (image.texels) |*texel| {
+                texel.* = seeThroughWhereDark(texel.*);
+            };
+            made.* = try converter.glb.addImage(texture.name, try png.encode(converter.arena, 4, image.texels, image.width));
+        }
+        return made.*;
     }
 
     /// The texture `name` with its texels: the map's own, or a `.wad` file's.
@@ -481,6 +554,15 @@ fn evenly(comptime light: u8) Lightmap.Block {
     return .{ .width = 1, .height = 1, .texels = &.{@splat(light)} };
 }
 
+/// `texel` as a bright colour that covers less the darker it was.
+fn seeThroughWhereDark(texel: [4]u8) [4]u8 {
+    const brightest = @max(texel[0], texel[1], texel[2]);
+    if (brightest == 0) return @splat(0);
+    var out: [4]u8 = .{ 0, 0, 0, @intCast(@as(u32, brightest) * texel[3] / 255) };
+    for (out[0..3], texel[0..3]) |*channel, value| channel.* = @intCast(@as(u32, value) * 255 / brightest);
+    return out;
+}
+
 fn isOneOf(name: []const u8, names: []const []const u8) bool {
     for (names) |other| if (std.ascii.eqlIgnoreCase(name, other)) return true;
     return false;
@@ -578,6 +660,42 @@ test "the sky is solid and not drawn, and a missing texture is told" {
     try testing.expectEqualStrings("", messages.written());
     _ = try convertTest(arena.allocator(), .{ .texture_name = "crate", .has_texels = false }, &messages.writer);
     try testing.expect(std.mem.find(u8, messages.written(), "crate") != null);
+}
+
+test "glass, see-through things, and light beams are told apart" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    const pane = "{ \"classname\" \"worldspawn\" } { \"classname\" \"func_wall\" \"model\" \"*1\" \"renderamt\" \"51\" \"rendermode\" ";
+    const cases = [_]struct { mode: []const u8, texture: []const u8, material: []const u8 }{
+        .{ .mode = "\"2\" }", .texture = "GlassBlue1", .material = "GlassBlue1_glass_51" },
+        .{ .mode = "\"2\" }", .texture = "smoke", .material = "smoke_mixed_51" },
+        .{ .mode = "\"5\" }", .texture = "glass_beam", .material = "glass_beam_added_51" },
+    };
+    for (cases) |case| {
+        const root = try convertTest(arena.allocator(), .{
+            .entities = try std.mem.concat(arena.allocator(), u8, &.{ pane, case.mode }),
+            .texture_name = case.texture,
+        }, &messages.writer);
+        // The world's own floor has the same texture and stays solid.
+        const materials = root.object.get("materials").?.array.items;
+        try testing.expectEqual(2, materials.len);
+        try testing.expectEqualStrings(case.texture, materials[0].object.get("name").?.string);
+        try testing.expectEqual(null, materials[0].object.get("alphaMode"));
+        const material = materials[1].object;
+        try testing.expectEqualStrings(case.material, material.get("name").?.string);
+        const extensions = material.get("extensions").?.object;
+        if (extensions.get("KHR_materials_transmission")) |transmission| {
+            try testing.expectApproxEqAbs(0.8, number(transmission.object.get("transmissionFactor").?), 1e-6);
+            try testing.expectEqual(null, material.get("alphaMode"));
+        } else {
+            const factor = material.get("pbrMetallicRoughness").?.object.get("baseColorFactor").?.array.items;
+            try testing.expectApproxEqAbs(0.2, number(factor[3]), 1e-6);
+            try testing.expectEqualStrings("BLEND", material.get("alphaMode").?.string);
+        }
+    }
+    try testing.expectEqual([4]u8{ 255, 127, 0, 100 }, seeThroughWhereDark(.{ 100, 50, 0, 255 }));
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, seeThroughWhereDark(.{ 0, 0, 0, 255 }));
 }
 
 test "light that ends too early leaves a black face, not a failure" {
