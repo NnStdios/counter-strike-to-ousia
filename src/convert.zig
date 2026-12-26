@@ -125,16 +125,16 @@ const Look = struct {
     fn of(entity: Entity) ?Look {
         const class = entity.class();
         const unfelt = [_][]const u8{ "func_illusionary", "func_water" };
-        if (isArea(entity) or std.mem.eql(u8, class, "func_ladder")) return null;
+        if (isArea(entity)) return null;
         const fade: Fade = .of(entity);
         const look: Look = .{ .drawn = fade.amount > 0, .solid = !isOneOf(class, &unfelt), .fade = fade };
         return if (look.drawn or look.solid) look else null;
     }
 };
 
-/// Whether a brush entity is only a place that notices who is in it.
+/// Whether a brush entity is only a place, to notice who is in it or to climb.
 fn isArea(entity: Entity) bool {
-    const zones = [_][]const u8{ "func_bomb_target", "func_buyzone", "func_escapezone", "func_hostage_rescue", "func_vip_safetyzone" };
+    const zones = [_][]const u8{ "func_bomb_target", "func_buyzone", "func_escapezone", "func_hostage_rescue", "func_ladder", "func_vip_safetyzone" };
     return std.mem.startsWith(u8, entity.class(), "trigger_") or isOneOf(entity.class(), &zones);
 }
 

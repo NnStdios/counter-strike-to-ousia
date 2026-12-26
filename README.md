@@ -27,10 +27,10 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | Breakables and doors | Ousia's movers: shots break them after the damage they stood in the game, and walking into a door or using it opens it, away from the player, at its own speed and as long. One with a name waits for what is linked to it, as in the game. Not yet: what only the bomb breaks, and doors that turn about a level axis; both are solid and stay put |
 | Buttons | Movers too, pressed with a use or a touch as in the game |
 | Links between them | The keys `target`, `targetname`, `killtarget`, and `delay`, as they are, for the game to follow. Not yet: `master` |
-| Areas: every `trigger_`, buy zones, bomb sites, and rescue zones | An empty in the middle of the floor of the box round it, with its `class`, keys, and `size` in metres |
+| Areas: every `trigger_`, buy zones, bomb sites, rescue zones, and ladders | An empty in the middle of the floor of the box round it, with its `class`, keys, and `size` in metres |
 | Every other entity | An empty with its `class` and keys, for the game to read. Player spawns are at the feet |
 
-Not yet: ladders and decals.
+Not yet: decals. The few ladders that stand at an angle to the map's axes are the upright box round them.
 
 ## Changing a map
 
