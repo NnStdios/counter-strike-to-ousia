@@ -7,8 +7,10 @@ const Fade = @import("Fade.zig");
 const Glb = @import("Glb.zig");
 const Lightmap = @import("Lightmap.zig");
 const SoundMaterials = @import("SoundMaterials.zig");
+const Solid = @import("Solid.zig");
 const Wad = @import("Wad.zig");
 const brightness = @import("brightness.zig");
+const clip = @import("clip.zig");
 const entities_format = @import("entities.zig");
 const lights = @import("lights.zig");
 const miptex = @import("miptex.zig");
@@ -80,6 +82,7 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
     for (parts.items) |*part| try converter.gatherLight(part);
     const light = try converter.lightmap.finish(arena);
     for (parts.items) |part| try converter.addPart(part);
+    try converter.addClip(try clip.find(arena, bsp));
 
     var sun = false;
     for (entities, 0..) |entity, i| {
@@ -376,6 +379,37 @@ const Converter = struct {
             const b = first + (start + @as(u32, @intCast(i)) + 1) % count;
             try triangles.indices.appendSlice(arena, &if (forward) .{ first + center, a, b } else .{ first + center, b, a });
         }
+    }
+
+    /// Adds the invisible walls that stop only players.
+    fn addClip(converter: *Converter, solids: []const Solid) Error!void {
+        if (solids.len == 0) return;
+        const arena = converter.arena;
+        var material: Glb.json.Material = .{ .name = "clip" };
+        var extras: std.json.ObjectMap = .empty;
+        try extras.put(arena, "acoustic", .{ .string = "none" });
+        material.extras = .{ .object = extras };
+        var triangles: Glb.Triangles = .{ .material = try converter.glb.addMaterial(material) };
+        for (solids) |solid| for (solid.faces) |face| {
+            const first: u32 = @intCast(triangles.positions.items.len);
+            const normal: @Vector(3, f32) = @floatCast(face.plane.normal);
+            for (face.corners) |corner| {
+                const position: @Vector(3, f32) = @floatCast(corner);
+                try triangles.positions.append(arena, space.point(position));
+                try triangles.normals.append(arena, space.direction(normal));
+                try triangles.uvs.append(arena, .{ 0, 0 });
+                try triangles.lightmap_uvs.append(arena, .{ 0, 0 });
+            }
+            for (2..face.corners.len) |i| try triangles.indices.appendSlice(arena, &.{ first, first + @as(u32, @intCast(i)) - 1, first + @as(u32, @intCast(i)) });
+        };
+        var properties: std.json.ObjectMap = .empty;
+        try properties.put(arena, "players_only", .{ .bool = true });
+        try converter.glb.addNode(.{
+            .name = "world_clip",
+            .translation = @splat(0),
+            .mesh = try converter.glb.addMesh("world_clip", &.{triangles}),
+            .extras = .{ .object = properties },
+        });
     }
 
     fn materialOf(converter: *Converter, texture: *Texture, surface: Surface) Error!usize {

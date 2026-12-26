@@ -38,6 +38,20 @@ pub const Face = extern struct {
 pub const no_style = 255;
 pub const no_light = std.math.maxInt(u32);
 
+/// Splits space at a plane: the first child is in front of it. A child below 0 is
+/// leaf `-(child + 1)`.
+pub const Node = extern struct { plane: u32, children: [2]i16, low: [3]i16, high: [3]i16, first_face: u16, face_count: u16 };
+
+/// As `Node`, for where a player's middle may be; a child below 0 is what is there.
+pub const ClipNode = extern struct { plane: u32, children: [2]i16 };
+
+pub const Leaf = extern struct { contents: i32, visibility: i32, low: [3]i16, high: [3]i16, first_face: u16, face_count: u16, ambient: [4]u8 };
+
+/// Whether nobody can be in a leaf of `contents`: solid, or the sky.
+pub fn isSolid(contents: i32) bool {
+    return contents == -2 or contents == -6;
+}
+
 const Edge = extern struct { vertices: [2]u16 };
 
 /// The world (model 0), or a brush entity's own part of the map.
@@ -61,6 +75,9 @@ texture_placements: []align(1) const TexturePlacement,
 faces: []align(1) const Face,
 /// Lightmaps, three bytes a texel.
 lighting: []const u8,
+nodes: []align(1) const Node,
+clip_nodes: []align(1) const ClipNode,
+leaves: []align(1) const Leaf,
 edges: []align(1) const Edge,
 face_edges: []align(1) const i32,
 models: []align(1) const Model,
@@ -78,6 +95,9 @@ pub fn parse(bytes: []const u8) Error!Bsp {
         .texture_placements = try sectionOf(TexturePlacement, bytes, header, .texture_placements),
         .faces = try sectionOf(Face, bytes, header, .faces),
         .lighting = try section(bytes, header, .lighting),
+        .nodes = try sectionOf(Node, bytes, header, .nodes),
+        .clip_nodes = try sectionOf(ClipNode, bytes, header, .clip_nodes),
+        .leaves = try sectionOf(Leaf, bytes, header, .leaves),
         .edges = try sectionOf(Edge, bytes, header, .edges),
         .face_edges = try sectionOf(i32, bytes, header, .face_edges),
         .models = try sectionOf(Model, bytes, header, .models),

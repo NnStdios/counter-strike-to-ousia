@@ -166,8 +166,10 @@ test {
     _ = entities;
     _ = Wad;
     _ = @import("Lightmap.zig");
+    _ = @import("Solid.zig");
     _ = @import("SoundMaterials.zig");
     _ = @import("brightness.zig");
+    _ = @import("clip.zig");
     _ = @import("lights.zig");
     _ = @import("miptex.zig");
     _ = @import("movers.zig");
