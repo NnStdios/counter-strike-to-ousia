@@ -6,6 +6,7 @@ const Bsp = @import("Bsp.zig");
 const Fade = @import("Fade.zig");
 const Glb = @import("Glb.zig");
 const Lightmap = @import("Lightmap.zig");
+const SoundMaterials = @import("SoundMaterials.zig");
 const Wad = @import("Wad.zig");
 const brightness = @import("brightness.zig");
 const entities_format = @import("entities.zig");
@@ -52,12 +53,12 @@ const hidden_textures = [_][]const u8{ "sky", "null", "clip" };
 const dropped_textures = [_][]const u8{ "aaatrigger", "origin", "hint", "skip", "bevel", "solidhint" };
 
 /// Converts the map in `bytes`, named `name`. Textures it does not hold come
-/// from `wads`. Everything is allocated in `arena`; what could not be
-/// converted is told in `diagnostics`.
-pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wads: []const Wad, diagnostics: *std.Io.Writer) Error!Result {
+/// from `wads`, and what they sound like from `sounds`. Everything is allocated in
+/// `arena`; what could not be converted is told in `diagnostics`.
+pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wads: []const Wad, sounds: SoundMaterials, diagnostics: *std.Io.Writer) Error!Result {
     const bsp: Bsp = try .parse(bytes);
     const entities = try entities_format.parse(arena, bsp.entities);
-    var converter: Converter = .{ .arena = arena, .bsp = bsp, .wads = wads, .diagnostics = diagnostics, .glb = .{ .arena = arena } };
+    var converter: Converter = .{ .arena = arena, .bsp = bsp, .wads = wads, .sounds = sounds, .diagnostics = diagnostics, .glb = .{ .arena = arena } };
     try converter.readTextures();
 
     var parts: std.ArrayList(Part) = .empty;
@@ -198,6 +199,7 @@ const Converter = struct {
     arena: std.mem.Allocator,
     bsp: Bsp,
     wads: []const Wad,
+    sounds: SoundMaterials,
     diagnostics: *std.Io.Writer,
     glb: Glb,
     /// One per texture of the map; null for those left out of it.
@@ -383,17 +385,17 @@ const Converter = struct {
             .solid => texture.name,
             else => |kind| try std.fmt.allocPrint(converter.arena, "{s}_{t}_{d}", .{ texture.name, kind, surface.amount }),
         } };
-        if (texture.kind == .hidden) {
-            // Sound goes on into the sky, and players do not.
-            var extras: std.json.ObjectMap = .empty;
-            try extras.put(converter.arena, "acoustic", .{ .string = "none" });
-            material.extras = .{ .object = extras };
-        } else if (try converter.imageOf(texture, surface.kind == .added)) |image| {
+        var extras: std.json.ObjectMap = .empty;
+        // Sound goes on into the sky and through a fence, and players do not.
+        const heard = texture.kind != .hidden and !miptex.hasHoles(texture.name);
+        try extras.put(converter.arena, "acoustic", .{ .string = if (heard) converter.sounds.of(texture.name) else "none" });
+        material.extras = .{ .object = extras };
+        if (texture.kind != .hidden) if (try converter.imageOf(texture, surface.kind == .added)) |image| {
             material.pbrMetallicRoughness.baseColorTexture = .{ .index = image };
             if (miptex.hasHoles(texture.name)) material.alphaMode = .MASK;
         } else {
             try converter.diagnostics.print("texture {s} is in none of the map's wad files\n", .{texture.name});
-        }
+        };
         const amount = @as(f32, @floatFromInt(surface.amount)) / 255;
         switch (surface.kind) {
             .solid => {},
@@ -573,7 +575,7 @@ const test_map = @import("test_map.zig");
 
 /// The JSON of the map `options` make, converted.
 fn convertTest(arena: std.mem.Allocator, options: test_map.Options, diagnostics: *std.Io.Writer) !std.json.Value {
-    const result = try convert(arena, try test_map.build(arena, options), "test", &.{}, diagnostics);
+    const result = try convert(arena, try test_map.build(arena, options), "test", &.{}, .{}, diagnostics);
     const len = std.mem.readInt(u32, result.glb[12..16], .little);
     try testing.expectEqual(result.glb.len, std.mem.readInt(u32, result.glb[8..12], .little));
     return std.json.parseFromSliceLeaky(std.json.Value, arena, result.glb[20..][0..len], .{});

@@ -1,6 +1,7 @@
 //! Converts a Counter-Strike 1.6 map to a glTF map for Ousia.
 
 const std = @import("std");
+const SoundMaterials = @import("SoundMaterials.zig");
 const Wad = @import("Wad.zig");
 const convert = @import("convert.zig");
 const entities = @import("entities.zig");
@@ -80,7 +81,8 @@ fn run(arena: std.mem.Allocator, io: std.Io, args: Arguments) !void {
 
     var diagnostics: std.Io.Writer.Allocating = .init(arena);
     const wads = try readWads(arena, io, args.map, bytes, &diagnostics.writer);
-    const result = try convert.convert(arena, bytes, name, wads, &diagnostics.writer);
+    const sounds: SoundMaterials = if (try findFile(arena, io, args.map, &sound_folders, "materials.txt")) |text| try .parse(arena, text) else .{};
+    const result = try convert.convert(arena, bytes, name, wads, sounds, &diagnostics.writer);
     try output.writeFile(io, .{ .sub_path = lightmap_path, .data = result.lightmap });
     try output.writeFile(io, .{ .sub_path = glb_path, .data = result.glb });
     try writeSky(arena, io, args, output, bytes, &diagnostics.writer);
@@ -113,8 +115,9 @@ fn writeSky(arena: std.mem.Allocator, io: std.Io, args: Arguments, output: std.I
     try skies.writeFile(io, .{ .sub_path = file_name, .data = try sky.panorama(arena, sides) });
 }
 
-/// Where the game keeps textures and skies, from the folder of its maps.
+/// Where the game keeps textures, skies, and the list of what textures sound like, from the folder of its maps.
 const wad_folders = [_][]const u8{ ".", "..", "../../cstrike", "../../valve" };
+const sound_folders = [_][]const u8{ "../sound", "../../cstrike/sound", "../../valve/sound" };
 const sky_folders = [_][]const u8{ "../gfx/env", "../../cstrike/gfx/env", "../../valve/gfx/env" };
 
 /// The file `name` in the first of `folders`, seen from the folder of the map at `map_path`, that has it.
@@ -163,6 +166,7 @@ test {
     _ = entities;
     _ = Wad;
     _ = @import("Lightmap.zig");
+    _ = @import("SoundMaterials.zig");
     _ = @import("brightness.zig");
     _ = @import("lights.zig");
     _ = @import("miptex.zig");
