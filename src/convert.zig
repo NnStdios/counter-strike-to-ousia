@@ -387,7 +387,7 @@ const Converter = struct {
         const arena = converter.arena;
         var material: Glb.json.Material = .{ .name = "clip" };
         var extras: std.json.ObjectMap = .empty;
-        try extras.put(arena, "acoustic", .{ .string = "none" });
+        try extras.put(arena, "substance", .{ .string = "none" });
         material.extras = .{ .object = extras };
         var triangles: Glb.Triangles = .{ .material = try converter.glb.addMaterial(material) };
         for (solids) |solid| for (solid.faces) |face| {
@@ -423,7 +423,7 @@ const Converter = struct {
         var extras: std.json.ObjectMap = .empty;
         // Sound goes on into the sky and through a fence, and players do not.
         const heard = texture.kind != .hidden and !miptex.hasHoles(texture.name);
-        try extras.put(converter.arena, "acoustic", .{ .string = if (heard) converter.sounds.of(texture.name) else "none" });
+        try extras.put(converter.arena, "substance", .{ .string = if (heard) converter.sounds.of(texture.name) else "none" });
         material.extras = .{ .object = extras };
         if (texture.kind != .hidden) if (try converter.imageOf(texture, surface.kind == .added)) |image| {
             material.pbrMetallicRoughness.baseColorTexture = .{ .index = image };

@@ -37,7 +37,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Soun
     return materials;
 }
 
-/// The one of Ousia's acoustic materials nearest to the texture `name`. The game
+/// The one of Ousia's substances nearest to the texture `name`. The game
 /// takes what is not in its file for concrete.
 pub fn of(materials: SoundMaterials, name: []const u8) []const u8 {
     return switch (materials.letters.get(shorten(plain(name))) orelse 'C') {
