@@ -403,6 +403,7 @@ const Converter = struct {
             for (2..face.corners.len) |i| try triangles.indices.appendSlice(arena, &.{ first, first + @as(u32, @intCast(i)) - 1, first + @as(u32, @intCast(i)) });
         };
         var properties: std.json.ObjectMap = .empty;
+        try properties.put(arena, "no_render", .{ .bool = true });
         try properties.put(arena, "players_only", .{ .bool = true });
         try converter.glb.addNode(.{
             .name = "world_clip",
@@ -732,6 +733,24 @@ test "glass, see-through things, and light beams are told apart" {
     }
     try testing.expectEqual([4]u8{ 255, 127, 0, 100 }, seeThroughWhereDark(.{ 100, 50, 0, 255 }));
     try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, seeThroughWhereDark(.{ 0, 0, 0, 255 }));
+}
+
+test "an invisible wall stops players alone and is not drawn" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    var converter: Converter = .{
+        .arena = arena.allocator(),
+        .bsp = try .parse(try test_map.build(arena.allocator(), .{})),
+        .wads = &.{},
+        .sounds = .{},
+        .diagnostics = &messages.writer,
+        .glb = .{ .arena = arena.allocator() },
+    };
+    try converter.addClip(&.{try .box(arena.allocator(), @splat(0), @splat(32))});
+    const extras = converter.glb.nodes.items[0].extras.?.object;
+    try testing.expect(extras.get("no_render").?.bool);
+    try testing.expect(extras.get("players_only").?.bool);
 }
 
 test "light that ends too early leaves a black face, not a failure" {
