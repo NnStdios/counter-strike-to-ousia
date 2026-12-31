@@ -24,6 +24,8 @@ pub const json = struct {
             metallicFactor: f32 = 0,
             roughnessFactor: f32 = 1,
         } = .{},
+        emissiveTexture: ?struct { index: usize } = null,
+        emissiveFactor: ?[3]f32 = null,
         alphaMode: ?enum { MASK, BLEND } = null,
         extensions: struct {
             KHR_materials_specular: struct { specularFactor: f32 = 0 } = .{},

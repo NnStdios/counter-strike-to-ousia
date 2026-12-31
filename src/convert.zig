@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Bsp = @import("Bsp.zig");
+const Shine = @import("Shine.zig");
 const Fade = @import("Fade.zig");
 const Glb = @import("Glb.zig");
 const Lightmap = @import("Lightmap.zig");
@@ -80,6 +81,7 @@ pub fn convert(arena: std.mem.Allocator, bytes: []const u8, name: []const u8, wa
     }
     // Every face needs its place in the lightmap before any vertex is made.
     for (parts.items) |*part| try converter.gatherLight(part);
+    for (parts.items) |part| try converter.dimLamps(part);
     const light = try converter.lightmap.finish(arena);
     for (parts.items) |part| try converter.addPart(part);
     try converter.addClip(try clip.find(arena, bsp));
@@ -193,6 +195,8 @@ const Texture = struct {
     image: ?usize = null,
     /// As `image`, see-through where it is dark.
     added_image: ?usize = null,
+    /// The light on all of its faces that are not see-through.
+    shine: Shine = .{},
     /// How many textures, from this one on, stand in for each other at
     /// random (`-0name`, `-1name`, ...).
     variants: []const usize = &.{},
@@ -259,9 +263,23 @@ const Converter = struct {
         const faces = try converter.bsp.modelFaces(part.model);
         const blocks = try converter.arena.alloc(usize, faces.len);
         for (blocks, faces) |*block, face| {
-            block.* = try converter.lightmap.add(converter.arena, try converter.faceLight(face, part.look.fade) orelse evenly(255));
+            const light = try converter.faceLight(face, part.look.fade);
+            block.* = try converter.lightmap.add(converter.arena, light orelse evenly(255));
+            const texture = try converter.textureOf(try Bsp.at(converter.bsp.texture_placements, face.texture_placement)) orelse continue;
+            if (light) |lit| if (Surface.of(part.look.fade, texture.*).kind == .solid) {
+                texture.shine.add(lit.texels, try converter.bsp.faceNormal(face));
+            };
         }
         part.blocks = blocks;
+    }
+
+    /// Takes the light off the lamps of `part`, once all faces are gathered: they shine by themselves (`materialOf`).
+    fn dimLamps(converter: *Converter, part: Part) Error!void {
+        for (try converter.bsp.modelFaces(part.model), part.blocks) |face, block| {
+            const texture = try converter.textureOf(try Bsp.at(converter.bsp.texture_placements, face.texture_placement)) orelse continue;
+            if (texture.kind != .solid or Surface.of(part.look.fade, texture.*).kind != .solid) continue;
+            if (texture.shine.ofLamp(texture.name) != null) converter.lightmap.blocks.items[block] = evenly(0);
+        }
     }
 
     /// The light on `face`, or null for one the game draws at full brightness.
@@ -428,6 +446,10 @@ const Converter = struct {
         if (texture.kind != .hidden) if (try converter.imageOf(texture, surface.kind == .added)) |image| {
             material.pbrMetallicRoughness.baseColorTexture = .{ .index = image };
             if (miptex.hasHoles(texture.name)) material.alphaMode = .MASK;
+            if (texture.kind == .solid and surface.kind == .solid) if (texture.shine.ofLamp(texture.name)) |color| {
+                material.emissiveTexture = .{ .index = image };
+                material.emissiveFactor = color;
+            };
         } else {
             try converter.diagnostics.print("texture {s} is in none of the map's wad files\n", .{texture.name});
         };
@@ -685,6 +707,18 @@ test "a breakable is a mover, and one that cannot break is a wall" {
         \\{ "classname" "func_breakable" "model" "*1" "spawnflags" "1" }
     }, &messages.writer);
     try testing.expectEqual(null, findNode(wall, "func_breakable_1").?.object.get("extras"));
+}
+
+test "a texture that shines glows, and its lightmap leaves that to it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var messages: std.Io.Writer.Allocating = .init(arena.allocator());
+    for ([_]u8{ 255, 100 }) |light| {
+        const root = try convertTest(arena.allocator(), .{ .texture_name = "~lamp", .light = light }, &messages.writer);
+        const material = root.object.get("materials").?.array.items[0].object;
+        try testing.expectEqual(light == 255, material.get("emissiveTexture") != null);
+        try testing.expectEqual(light == 255, material.get("emissiveFactor") != null);
+    }
 }
 
 test "the sky is solid and not drawn, and a missing texture is told" {

@@ -10,6 +10,8 @@ pub const Options = struct {
     has_texels: bool = true,
     /// Bytes of light: one lightmap of 3 by 3 texels.
     light_len: usize = 3 * 3 * 3,
+    /// What each of them is.
+    light: u8 = 100,
 };
 
 /// The texel of `texture` that is a hole.
@@ -39,7 +41,7 @@ pub fn build(gpa: std.mem.Allocator, options: Options) ![]u8 {
     }
     const textures = try std.mem.concat(arena, u8, &.{ &std.mem.toBytes([2]u32{ 1, 8 }), texels });
     const light = try arena.alloc(u8, options.light_len);
-    @memset(light, 100);
+    @memset(light, options.light);
 
     // In the order of the file's sections; those the importer does not read are empty.
     const sections = [15][]const u8{

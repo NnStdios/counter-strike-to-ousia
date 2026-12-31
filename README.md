@@ -20,6 +20,7 @@ Your own copy of the game is the source. The maps, textures, and sounds are Valv
 | What things sound like | Metal, wood, tile, glass, gravel, carpet, or concrete, by the texture's name, from the game's own `sound/materials.txt` |
 | Light | The map's own, as one lightmap image. Styles that flicker or switch are at their normal brightness |
 | Lamps and the sun | Lights, unused until you light the map again (below). Their strength is close, not equal |
+| Textures that shine | The compiler lit all faces of a lamp's texture fully and alike, which nothing else is, so such a texture glows by itself (`emissiveTexture`). Ousia finds the light it gave the map by that |
 | The sky's pictures | One image all round, as a Radiance `.hdr`, as bright as the game shows them. The entity `worldspawn` names it in `skyname` |
 | Sky and other hidden surfaces | Solid and not drawn, in meshes ending in `_hidden` |
 | Invisible walls (`clip`) | The mesh `world_clip`, which stops players and nothing else. A compiled map keeps only where a player fits, not these walls, so they are worked back out of that: the shapes differ from the maker's, but they stop you in the same places |
@@ -38,7 +39,7 @@ Open the `.glb` in Blender, change it, and export it as Ousia's `doc/MAPS.md` sa
 
 ## Code
 
-`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`, `Fade.zig`, `SoundMaterials.zig`, `clip.zig`, `Solid.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`); `src/sky.zig` turns the sky's six pictures (`tga.zig`) into one. `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
+`src/main.zig` finds the files; `src/convert.zig` turns a map (`Bsp.zig`, `Wad.zig`, `miptex.zig`, `entities.zig`, `movers.zig`, `Fade.zig`, `SoundMaterials.zig`, `Shine.zig`, `clip.zig`, `Solid.zig`) into a glTF (`Glb.zig`, `Lightmap.zig`, `png.zig`, `lights.zig`); `src/sky.zig` turns the sky's six pictures (`tga.zig`) into one. `zig build test` runs the tests, on small maps made by `src/test_map.zig`.
 
 # ☦
 
